@@ -20,7 +20,8 @@ class LicenseManager {
             clock: SystemClock(),
             keychain: keychain,
             api: RemoteLicenseClient(baseUrl: Endpoints.licenseApiBaseUrl, keychain: keychain),
-            defaults: UserDefaults(suiteName: defaultsSuiteName)!
+            defaults: UserDefaults(suiteName: defaultsSuiteName)!,
+            unlocksAllFeatures: true
         )
     }()
 
@@ -41,6 +42,12 @@ class LicenseManager {
     let keychain: Keychain
     let api: LicenseAPI
     let defaults: UserDefaults
+    /// Fork: when true, `state` is always `.pro`, and the app never starts the trial, never reads the license
+    /// Keychain items, and never revalidates with the license server. Only `shared` sets it, so the unit
+    /// tests, which build their own instances, keep exercising the real license logic. Skipping the Keychain
+    /// matters: items written by the official, differently-signed AltTab would make macOS show this build a
+    /// Keychain password prompt.
+    let unlocksAllFeatures: Bool
 
     /// Called whenever `state` changes (including the initial `initialize()` assignment).
     /// Production wires this up in App.swift to refresh Menubar, sync Sparkle cookie, and notify ProTransitionManager.
@@ -82,6 +89,7 @@ class LicenseManager {
         #if DEBUG
         if hasMockedLicense { return mockedVariant.map(Self.lifetimeVariants.contains) ?? false }
         #endif
+        guard !unlocksAllFeatures else { return false }
         guard let variant = keychain.value(account: Self.keychainVariantAccount) else { return false }
         return Self.lifetimeVariants.contains(variant)
     }
@@ -137,14 +145,17 @@ class LicenseManager {
         return clock.now >= trialEndDate
     }
 
-    init(clock: Clock, keychain: Keychain, api: LicenseAPI, defaults: UserDefaults) {
+    init(clock: Clock, keychain: Keychain, api: LicenseAPI, defaults: UserDefaults, unlocksAllFeatures: Bool = false) {
         self.clock = clock
         self.keychain = keychain
         self.api = api
         self.defaults = defaults
+        self.unlocksAllFeatures = unlocksAllFeatures
     }
 
     func initialize() {
+        // Brings back the Pro settings an expired official install downgraded; a no-op once none are left.
+        if unlocksAllFeatures { onBeforeProUnlock() }
         state = computeState()
         scheduleAsyncRevalidationIfNeeded()
     }
@@ -166,7 +177,7 @@ class LicenseManager {
     }
 
     private func startTrialIfNeeded() {
-        guard appIsUsable, !isMocked, defaults.object(forKey: "trialStartDate") == nil,
+        guard appIsUsable, !isMocked, !unlocksAllFeatures, defaults.object(forKey: "trialStartDate") == nil,
               keychain.value(account: Self.keychainKeyAccount) == nil else { return }
         defaults.set(clock.now.timeIntervalSince1970, forKey: "trialStartDate")
         refreshState()
@@ -218,7 +229,8 @@ class LicenseManager {
     }
 
     func deactivate(completion: @escaping (Result<Void, Error>) -> Void) {
-        guard let licenseKey = keychain.value(account: Self.keychainKeyAccount),
+        guard !unlocksAllFeatures,
+              let licenseKey = keychain.value(account: Self.keychainKeyAccount),
               let instanceId = keychain.value(account: Self.keychainInstanceAccount) else {
             completion(.failure(LicenseAPIError.invalidKey))
             return
@@ -256,6 +268,7 @@ class LicenseManager {
         #if DEBUG
         if hasMockedLicense { return mockedTrialStartDate.map(trialState) ?? state }
         #endif
+        guard !unlocksAllFeatures else { return .pro }
         if keychain.value(account: Self.keychainKeyAccount) != nil {
             let lastValidationResult = defaults.bool(forKey: "lastValidationResult")
             guard lastValidationResult else { return .trialExpired }
@@ -290,6 +303,7 @@ class LicenseManager {
     }
 
     func revalidateWithServer() {
+        guard !unlocksAllFeatures else { return }
         guard let licenseKey = keychain.value(account: Self.keychainKeyAccount),
               let instanceId = keychain.value(account: Self.keychainInstanceAccount) else { return }
         api.validate(licenseKey, instanceId: instanceId) { [weak self] result in

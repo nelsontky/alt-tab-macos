@@ -27,6 +27,16 @@ class SparkleDelegate: NSObject, SPUUpdaterDelegate {
         return Endpoints.appcastUrl
     }
 
+    /// Fork: refuses every update check. Official releases carry the same Sparkle signing key as this build,
+    /// so Sparkle would accept one and replace this build with the gated official app. Sparkle shows the
+    /// error only for checks the user started; scheduled checks fail silently. Storing `.upToDate` first lets
+    /// the feedback window's update preflight move on instead of waiting for its timeout.
+    func updater(_ updater: SPUUpdater, mayPerform updateCheck: SPUUpdateCheck) throws {
+        store(.upToDate)
+        throw NSError(domain: App.bundleIdentifier, code: 1, userInfo: [NSLocalizedDescriptionKey:
+            "Updates are turned off in this build. To update, pull the latest changes and rebuild (see BUILDING.md)."])
+    }
+
     /// `day` is `LicenseManager.trialDay`, the same count the "Get Pro" links carry, so trial cohorts can be sized
     /// against purchases. A count rather than the start date: it changes every day, so unlike a date it doesn't
     /// single out one install across checks. Omitted when there is no trial start.
